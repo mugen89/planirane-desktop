@@ -42,13 +42,22 @@ Guidance for Claude Code in this repository: **Kanban Desktop**, the Windows com
 - **Light on the PC.** The user's explicit requirement. No timers faster than 1 s while idle, no GPU device
   for the taskbar button (it is software-rendered on purpose), windows give their device back 20 s after
   closing. Measure after changes (Task Manager / `Get-Process`): idle was 0 ms CPU per 10 s, ~4–8 MB private.
+  Those are 15.6 ms ticks — too coarse to compare two builds: use `QueryProcessCycleTime` on test copies, old and new
+  alternately (2026-11-30: ~9–10 M cycles/s idle on the development PC, most of it the taskbar's UI Automation lookup
+  every 4 s, which costs Explorer about twice as much again). A UI Automation search over the taskbar's whole tree costs
+  ~3× the lookup of one id: read the children of one element and cache the properties (`widgetsSlot`).
 - **UI text is Bulgarian; identifiers and comments English.** „Бизнес линия“, not „отдел“, in anything a
   user reads.
 - **The summary table is computed by the server** (`GET /desktop/summary`) with `server/src/shared/summary.ts`, the same
   module the browser's table uses (web CHANGELOG 331). Never recompute it here; the response's `layout` says which columns.
   Compare with the browser after a change (Chrome: the unified board's table vs. the endpoint, row by row).
 - **The taskbar button covers Windows' Widgets (weather/news) slot** — on purpose (see PLAN.md, decision 3).
-  Do not try to switch Widgets off programmatically: UCPD refuses it to every ordinary process.
+  Do not try to switch Widgets off programmatically: UCPD refuses it to every ordinary process. Windows sometimes
+  shows the Widgets icon alone (44 px — after a restart, before the weather loads); the button then still covers it
+  and grows over the free stretch beside it (`Pill::coverRect`). The lookup that brings that stretch (`widgetsSlot`)
+  costs more than the plain one (`widgetsButtonRect`), so it runs only while the slot is narrow.
+- **Menus open above the taskbar** (`App::trayMenu` moves an anchor inside the taskbar to its top edge). Anchored in
+  the taskbar, the menu's last rows went under it: Windows raises the taskbar over other topmost windows (0.10.1).
 - **Testing on the user's PC: never synthetic keyboard or mouse input.** The first test session typed into
   the user's live desktop (the sign-in window took their keystrokes). Drive the app with its command line
   (`--panel`, `--tab:…`, `--quit` …), isolate it with `KANBANDESKTOP_DATA`, take screenshots (read-only), and

@@ -1328,6 +1328,10 @@ void App::trayMenu(POINT at) {
   add(kMenuUpdate, updateBusy ? L"Обновява се…" : L"Провери за обновление", !updateBusy);
   add(0, L"Версия " + widen(KD_VERSION_STR), false);
   add(kMenuQuit, L"Затвори програмата");
+  // Above the taskbar, never on it. Opened from the button or the tray icon, the menu hung from the click point inside the
+  // taskbar, and Windows raises the taskbar over other topmost windows: its last rows were hidden under it (2026-11-30).
+  TaskbarInfo t = queryTaskbar();
+  if (t.ok && t.atBottom && PtInRect(&t.bar, at)) at.y = t.bar.top;
   SetForegroundWindow(hwnd_);
   UINT cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, at.x, at.y, 0, hwnd_, nullptr);
   PostMessageW(hwnd_, WM_NULL, 0, 0);

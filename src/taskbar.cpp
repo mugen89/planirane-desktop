@@ -92,6 +92,16 @@ ComPtr<IUIAutomationCondition> stringCondition(PROPERTYID prop, const wchar_t* v
   VariantClear(&v);
   return c;
 }
+ComPtr<IUIAutomationCondition> intCondition(PROPERTYID prop, int value) {
+  ComPtr<IUIAutomationCondition> c;
+  if (!automation()) return c;
+  VARIANT v;
+  VariantInit(&v);
+  v.vt = VT_I4;
+  v.lVal = value;
+  automation()->CreatePropertyCondition(prop, v, &c);
+  return c;
+}
 ComPtr<IUIAutomationElement> taskbarElement() {
   ComPtr<IUIAutomationElement> root;
   HWND tb = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -107,6 +117,71 @@ bool widgetsButtonRect(RECT& out) {
   RECT r{};
   if (FAILED(button->get_CurrentBoundingRectangle(&r)) || r.right <= r.left) return false;
   out = r;
+  return true;
+}
+
+bool widgetsSlot(const RECT& bar, RECT& button, LONG& left, LONG& right) {
+  static ComPtr<IUIAutomationCondition> frameId = stringCondition(UIA_AutomationIdPropertyId, L"TaskbarFrame");
+  static ComPtr<IUIAutomationCondition> buttons = intCondition(UIA_ControlTypePropertyId, UIA_ButtonControlTypeId);
+  static ComPtr<IUIAutomationCondition> any = [] {
+    ComPtr<IUIAutomationCondition> c;
+    if (automation()) automation()->CreateTrueCondition(&c);
+    return c;
+  }();
+  // Each button's id and rectangle come back with the search itself, not one call per button.
+  static ComPtr<IUIAutomationCacheRequest> props = [] {
+    ComPtr<IUIAutomationCacheRequest> c;
+    if (automation() && SUCCEEDED(automation()->CreateCacheRequest(&c))) {
+      c->AddProperty(UIA_AutomationIdPropertyId);
+      c->AddProperty(UIA_BoundingRectanglePropertyId);
+    }
+    return c;
+  }();
+  ComPtr<IUIAutomationElement> root = taskbarElement();
+  if (!root || !buttons || !any || !props) return false;
+  // The buttons are the children of the "TaskbarFrame" pane, two levels down: reading only those costs half of a search
+  // through the whole tree (measured 2026-11-30: ~56 against ~115 million CPU cycles, Explorer's included; the Widgets
+  // button alone by its id ~38). Where the pane is missing or the button is not among its children (another Windows
+  // build), the whole tree.
+  bool found = false;
+  std::vector<RECT> others;
+  for (int pass = 0; pass < 2 && !found; pass++) {
+    ComPtr<IUIAutomationElement> frame;
+    ComPtr<IUIAutomationElementArray> all;
+    HRESULT hr = E_FAIL;
+    if (pass == 0) {
+      if (frameId && SUCCEEDED(root->FindFirst(TreeScope_Descendants, frameId.Get(), &frame)) && frame)
+        hr = frame->FindAllBuildCache(TreeScope_Children, any.Get(), props.Get(), &all);
+    } else {
+      hr = root->FindAllBuildCache(TreeScope_Descendants, buttons.Get(), props.Get(), &all);
+    }
+    if (FAILED(hr) || !all) continue;
+    int n = 0;
+    all->get_Length(&n);
+    others.clear();
+    for (int i = 0; i < n; i++) {
+      ComPtr<IUIAutomationElement> e;
+      RECT r{};
+      if (FAILED(all->GetElement(i, &e)) || !e || FAILED(e->get_CachedBoundingRectangle(&r)) || r.right <= r.left) continue;
+      BSTR id = nullptr;
+      bool widgets = !found && SUCCEEDED(e->get_CachedAutomationId(&id)) && id && wcscmp(id, L"WidgetsButton") == 0;
+      SysFreeString(id);
+      if (widgets) {
+        button = r;
+        found = true;
+      } else if (r.bottom > bar.top && r.top < bar.bottom) {  // on the bar
+        others.push_back(r);
+      }
+    }
+  }
+  if (!found) return false;
+  left = bar.left;
+  right = bar.right;
+  for (const RECT& r : others) {
+    if (r.right <= button.left) left = std::max(left, r.right);
+    else if (r.left >= button.right) right = std::min(right, r.left);
+    // overlapping the Widgets button: something inside it
+  }
   return true;
 }
 

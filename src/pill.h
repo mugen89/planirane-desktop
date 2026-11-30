@@ -54,10 +54,18 @@ class Pill {
   bool ensureSurface(int w, int h);
   void releaseSurface();
   int measureWidth(bool compact);
+  int wideW_ = 0, smallW_ = 0;  // measureWidth's answers for the current text (0 = not measured yet)
+  float memoScale_ = 0.f;
   void findSlot(const TaskbarInfo& t);
+  RECT coverRect(bool& compact);  // where the button goes while covering: the slot, or wider when it is too narrow
   double slotCheckedAt_ = -100;
   bool cover_ = false;     // sitting exactly on Windows' weather/news button
   RECT slot_{};
+  // The slot is too narrow for the button (Windows showing the Widgets icon alone, without the weather): the button
+  // still covers it and reaches out over the free stretch of the taskbar beside it, roomLeft_..roomRight_ (up to the
+  // nearest buttons on either side).
+  bool grow_ = false;
+  LONG roomLeft_ = 0, roomRight_ = 0;
   LONG appsRight_ = 0;     // where the app buttons end (fallback when there is no weather button)
   rt::Color plate_;        // the taskbar's colour beside the slot, painted under our content when covering
 

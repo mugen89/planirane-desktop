@@ -120,6 +120,7 @@ void Pill::show(PillIcon icon, const std::wstring& line1, const std::wstring& li
   badges_ = badges;
   seconds_ = seconds;
   if (same) return;
+  wideW_ = smallW_ = 0;  // a new text: measured again
   dirty_ = true;  // drawn by sync() when shown again, or right here
   if (!shown_) return;
   // A different text can need a different width (re-dock); in the weather slot the place never moves,
@@ -134,6 +135,14 @@ void Pill::setEnabled(bool on) {
 }
 
 int Pill::measureWidth(bool compact) {
+  // Once per text: sync() asks every second when the width follows the text (the gap, a grown slot), and each
+  // measurement is a DirectWrite layout — while idle the text stays the same for hours.
+  if (memoScale_ != scale_) {
+    wideW_ = smallW_ = 0;
+    memoScale_ = scale_;
+  }
+  int& memo = compact ? smallW_ : wideW_;
+  if (memo > 0) return memo;
   float s = scale_;
   float w1 = gfx().measure(l1_, lineStyle(13.f * s, 600)).x;
   float w2 = 0.f;
@@ -144,7 +153,7 @@ int Pill::measureWidth(bool compact) {
     w2 = gfx().measure(l2_, lineStyle(11.5f * s, 400)).x;
   }
   float text = std::min(std::max(w1, w2), (compact ? 90.f : 170.f) * s);
-  return (int)std::ceil(34.f * s + text + 12.f * s);
+  return memo = (int)std::ceil(34.f * s + text + 12.f * s);
 }
 
 float Pill::badgesWidth(bool labels) {
@@ -179,9 +188,8 @@ void Pill::sync() {
   bar_ = t.bar;
   RECT at;
   if (cover_) {
-    // Exactly on Windows' weather/news button: the taskbar keeps this space free, whatever else is open.
-    at = slot_;
-    compact_ = slot_.right - slot_.left < (LONG)(118 * scale_);
+    // On Windows' weather/news button: the taskbar keeps this space free, whatever else is open.
+    at = coverRect(compact_);
   } else {
     int gap = (int)(4 * scale_);
     int right = t.tray.left - gap, leftLimit = std::max(t.tasks.right, appsRight_) + gap;
@@ -216,17 +224,36 @@ void Pill::sync() {
 void Pill::findSlot(const TaskbarInfo& t) {
   slotCheckedAt_ = nowSec();
   RECT wr{};
-  bool shownSetting = widgetsButtonShown(), found = shownSetting && widgetsButtonRect(wr);
+  LONG roomL = 0, roomR = 0;
+  LONG narrowW = (LONG)(118 * t.scale);
+  bool shownSetting = widgetsButtonShown(), found = false, haveRoom = false;
+  if (shownSetting) {
+    // Windows shows the Widgets icon alone at times — after a restart, before the weather is there (2026-11-30: 44 px
+    // instead of 152, and the button was squeezed into it). Too narrow: the button grows over the free stretch beside it,
+    // so the lookup must bring that stretch too — the costlier lookup, only while the slot is narrow.
+    if (grow_) found = haveRoom = widgetsSlot(t.bar, wr, roomL, roomR);
+    if (!found) found = widgetsButtonRect(wr);
+    if (found && !haveRoom && wr.right - wr.left < narrowW) haveRoom = widgetsSlot(t.bar, wr, roomL, roomR);
+  }
   bool wasCover = cover_;
   RECT wasSlot = slot_;
   Color wasPlate = plate_;
   cover_ = found && wr.left >= t.bar.left && wr.right <= t.tray.left + 2 && wr.right - wr.left > (LONG)(40 * t.scale);
   if (cover_) {
     slot_ = RECT{wr.left, t.bar.top, wr.right, t.bar.bottom};
-    // The taskbar's own colour, taken from the empty strip between the slot and the tray (outside our window).
-    int sx = wr.right + std::max<LONG>(1, (t.tray.left - wr.right) / 2), sy = (t.bar.top + t.bar.bottom) / 2;
-    if (t.tray.left - wr.right < 3) {
-      sx = wr.left - 2;
+    grow_ = haveRoom && slot_.right - slot_.left < narrowW;
+    if (grow_) {
+      roomLeft_ = roomL;
+      roomRight_ = std::min(roomR, t.tray.left);
+    }
+    bool compact;
+    RECT at = coverRect(compact);
+    // The taskbar's own colour, taken just right of the button (outside our window): from the empty strip before the
+    // tray, or — on a centred taskbar, the button at its left end — before the centred buttons.
+    LONG limit = grow_ ? roomRight_ : t.tray.left;
+    int sx = at.right + std::min<LONG>((LONG)(6 * t.scale), std::max<LONG>(1, (limit - at.right) / 2)), sy = (t.bar.top + t.bar.bottom) / 2;
+    if (limit - at.right < 3) {
+      sx = at.left - 2;
       sy = t.bar.top + 2;
     }
     HDC sdc = GetDC(nullptr);
@@ -236,14 +263,36 @@ void Pill::findSlot(const TaskbarInfo& t) {
                               : (taskbarIsLight() ? Color::hex(0xF3F3F3) : Color::hex(0x202020));
     appsRight_ = 0;
   } else {
+    grow_ = false;
     appsRight_ = appButtonsRight();
   }
   if (cover_ != wasCover || (cover_ && !EqualRect(&slot_, &wasSlot)) || !slotLogged_) {
     slotLogged_ = true;
-    logf("pill: slot (widgets setting %d, found %d, rect %ld..%ld, tray %ld) -> %s", shownSetting, found, wr.left, wr.right, t.tray.left,
-         cover_ ? "cover" : "gap");
+    logf("pill: slot (widgets setting %d, found %d, rect %ld..%ld, tray %ld) -> %s (room %ld..%ld)", shownSetting, found, wr.left, wr.right,
+         t.tray.left, cover_ ? (grow_ ? "cover, grown" : "cover") : "gap", grow_ ? roomLeft_ : 0L, grow_ ? roomRight_ : 0L);
   }
   if (cover_ && !(plate_ == wasPlate)) plateChanged_ = true;  // wallpaper or theme changed under the taskbar
+}
+
+RECT Pill::coverRect(bool& compact) {
+  LONG slotW = slot_.right - slot_.left;
+  compact = slotW < (LONG)(118 * scale_);
+  if (!grow_) return slot_;  // exactly on the weather button
+  // The slot stays covered (the icon must not show through); the button reaches out on the side with more room — to the
+  // left on a left-aligned taskbar (Widgets sits by the tray), to the right on a centred one (Widgets at the bar's left
+  // end) — as wide as its text wants, as in the gap left of the tray.
+  LONG gap = (LONG)(4 * scale_), lo = roomLeft_ + gap, hi = roomRight_ - gap;
+  bool leftwards = slot_.left - lo >= hi - slot_.right;
+  LONG avail = leftwards ? slot_.right - lo : hi - slot_.left;
+  LONG wide = measureWidth(false), small = measureWidth(true), w = avail;
+  if (avail >= wide) {
+    w = wide;
+    compact = false;
+  } else if (avail >= small) {
+    w = small;
+  }
+  w = std::max(w, slotW);
+  return leftwards ? RECT{slot_.right - w, slot_.top, slot_.right, slot_.bottom} : RECT{slot_.left, slot_.top, slot_.left + w, slot_.bottom};
 }
 
 void Pill::raise() {
